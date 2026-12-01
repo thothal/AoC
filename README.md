@@ -11,6 +11,24 @@ of the assignments where I explain how I came up with the solution (if at all).
 
 ## ToC
 
+### 2026
+
+- [x] [Day 1](https://thothal.github.io/AoC/2026_task1.html)
+- [ ] Day 2
+- [ ] Day 3
+- [ ] Day 4
+- [ ] Day 5
+- [ ] Day 6
+- [ ] Day 7
+- [ ] Day 8
+- [ ] Day 9
+- [ ] Day 10
+- [ ] Day 11
+- [ ] Day 12
+
+<details>
+<summary> Archive</summary>
+
 ### 2025
 
 - [x] [Day 1](https://thothal.github.io/AoC/2025_task1.html)
@@ -25,9 +43,6 @@ of the assignments where I explain how I came up with the solution (if at all).
 - [x] [Day 10](https://thothal.github.io/AoC/2025_task10.html)
 - [x] [Day 11](https://thothal.github.io/AoC/2025_task11.html)
 - [x] [Day 12](https://thothal.github.io/AoC/2025_task12.html)
-
-<details>
-<summary> Archive</summary>
 
 ### 2024
 
