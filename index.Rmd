@@ -21,6 +21,10 @@ editor_options:
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
+# 2026
+
+* [Day 1](2026_task1.html)
+
 # 2025
 
 * [Day 1](2025_task1.html)
