@@ -1,0 +1,231 @@
+---
+params:
+   task_nr: 5
+   year: 2026
+title: '`r paste("<span>Task", params$task_nr, "<span class = \"back\"><a href = \"index.html\">", fontawesome::fa("home"), "</a></span></span>")`'
+author: 
+  name: "Thorn Thaler"
+  email: "thorn.thaler@thothal.at"
+date: "`r Sys.Date()`"
+knit: (function(inputFile, encoding) {
+   year <- basename(dirname(dirname(inputFile)))
+   
+   o_file <- sprintf("%s_%s", year, 
+                     tools::file_path_sans_ext(basename(inputFile)))
+                     
+   rmarkdown::render(inputFile, encoding = encoding, 
+                     output_file = o_file, output_dir = here::here("docs"))
+   })
+output: 
+  rmdformats::downcute:
+    highlight: tango
+    use_bookdown: TRUE
+    mathjax: NULL
+    lightbox: TRUE
+    gallery: TRUE
+editor_options: 
+  chunk_output_type: console
+---
+
+```{css custom-css, echo = FALSE}
+.page-content  .figure {
+  width: 100%;
+}
+
+.back {
+  font-size: 2rem;
+}
+
+.day-desc {
+  border: 2px dotted;
+  border-radius: 6px;
+  border-color: var(--blockquote-border-color);
+  padding: 0 20px;
+}
+```
+
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, fig.align = "center",
+                      dev.args = list(bg = "transparent"))
+## Define a function to write text in typewriter font
+tt <- function(x) {
+  if (knitr::is_latex_output()) {
+    sprintf("\\texttt{%s}", as.character(x))
+  } else if (knitr::is_html_output()) {
+    sprintf("<tt>%s</tt>", as.character(x))
+  } else {
+    x
+  }
+}
+
+```
+
+# Setup
+
+## Libraries
+
+```{r libs, warning = FALSE}
+library(httr)
+library(xml2)
+library(magrittr)
+library(dplyr)
+library(purrr)
+library(stringr)
+library(igraph)
+```
+
+## Retrieve Data from `r tt("AoC")`
+
+
+```{r get-data, cache = FALSE, messages = FALSE}
+session_cookie <- set_cookies(session = keyring::key_get("AoC-GitHub-Cookie"))
+base_url <- paste0("https://adventofcode.com/", params$year, "/day/", params$task_nr)
+puzzle <- GET(base_url,
+              session_cookie) |> 
+  content(encoding = "UTF-8") |> 
+  xml_find_all("///article") |> 
+  lapply(as.character)
+
+parse_puzzle_data <- function(text_block = readClipboard()) {
+  if (length(text_block) == 1L) {
+    text_block <- text_block |> 
+      str_split("\n") |> 
+      extract2(1L)
+  }
+  ops <- text_block |>
+    discard(Negate(nzchar)) |> 
+    str_split(" ") |> 
+    unlist() |> 
+    str_remove_all("[\\[\\]]")
+  op <- case_when(
+    str_detect(ops, fixed("/")) ~ "DIV",
+    str_detect(ops, fixed("->")) ~ "REPLACE",
+    str_detect(ops, fixed("bksp")) ~"BKSPC",
+    str_detect(ops, fixed("*")) ~ "MULT",
+    str_detect(ops, fixed("oct")) ~ "OCT",
+    str_detect(ops, "^\\d+$") ~ "NUM"
+  )
+  num <- str_extract_all(ops, "\\d")
+  instr <- map(num, function(el) {
+    c(as.integer(el), NA_integer_, NA_integer_)[1:2] |> 
+      set_names(c("op1", "op2")) |> 
+      as.list() |> 
+      as_tibble()
+  }) |> 
+    list_rbind() |> 
+    mutate(op = op, .before = 1L)
+  fns <- list(
+    DIV = function(x, op1, op2) x %/% op1,
+    REPLACE = function(x, op1, op2) 
+      str_replace_all(x, as.character(op1), as.character(op2)) |> 
+      as.integer(),
+    BKSPC = function(x, op1, op2) {
+      res <- str_remove(x, ".$")
+      if (nzchar(res)) {
+        as.integer(res)
+      } else {
+        0L
+      }
+    },
+    MULT = function(x, op1, op2) x * op1,
+    OCT = function(x, op1, op2) as.octmode(x) |> 
+      as.character() |> 
+      as.integer(),
+    NUM = function(x, op1, op2) paste0(x, op1) |> as.integer()
+  )
+  list(instr = instr, fns = fns)
+}
+
+puzzle_data <- local({
+  GET(paste0(base_url, "/input"),
+      session_cookie) |> 
+    content(encoding = "UTF-8") |> 
+    parse_puzzle_data()
+})
+```
+
+```{r example-data, eval = interactive(), echo = FALSE}
+```
+
+# Puzzle Day `r params$task_nr`
+
+## Part 1
+
+### Description
+
+```{r show-puzzle-a, echo = FALSE, results = "asis"}
+cat(puzzle[[1]])
+```
+
+### Solution
+
+With only three presses, the numbers can't grow very large. Starting from
+`0`, the first press yields at most one digit, and each further press adds
+at most one more: appending a digit adds exactly one, multiplying by a single
+digit adds at most one, and converting a short number to octal adds at most
+one. Three presses therefore never get beyond four digits, which means every
+number we can reach lies between `0` and `9999`.
+
+So we build a graph over exactly these 10,000 numbers. Every number is a
+node. For every node, each button gets an edge to the number it produces;
+edges that would leave the four-digit range are dropped. Because `igraph`
+numbers its vertices from 1, vertex `v` stands for the number `v - 1`.
+
+"Reachable in at most three presses" means "at most three edges away from
+`0`". `ego()` with `order = 3` and `mode = "out"` returns exactly this
+neighbourhood: every vertex within distance ≤ 3 along outgoing edges,
+including `0` itself.
+
+```{r get-solution-1}
+build_graph <- function(instr, fns) {
+  nodes <- 0:9999
+  edges <- map(seq_len(nrow(instr)), function(i) {
+    op <- instr[i, ]
+    to <- vapply(nodes, \(x) fns[[op$op]](x, op$op1, op$op2), integer(1L))
+    keep <- nchar(to) <= 4
+    tibble(
+      from = nodes[keep],
+      to = to[keep])
+  }) |> 
+    list_rbind() |> 
+    as.matrix()
+  graph_from_edgelist(edges + 1L, directed = TRUE)   # +1, b/c igraph counts from 1
+}
+
+G <- build_graph(puzzle_data$instr, puzzle_data$fns)
+
+ego(G, order = 3L, nodes = 1L, mode = "out") |> 
+  extract2(1L) |> 
+  as.integer() |> 
+  subtract(1L) |> 
+  sum()
+```
+
+## Part 2
+
+### Description
+
+```{r show-puzzle-b, echo = FALSE, results = "asis", eval = length(puzzle) > 1}
+cat(puzzle[[2]])
+```
+
+### Solution
+
+Part 2 drops the three-press limit but adds a new rule: the screen shows at
+most four digits, and a button that would exceed them does nothing. That is
+precisely the range our graph already covers, and the dropped edges are
+exactly the buttons that "do nothing". The same graph therefore answers
+Part 2 as well.
+
+With unlimited presses, the question becomes which vertices can be reached
+from `0` at all. `subcomponent()` with `mode = "out"` returns all vertices
+reachable from the start vertex, which is the same answer a breadth-first
+search would give. Summing those numbers solves the puzzle.
+
+```{r get-solution-2}
+subcomponent(G, 1, mode = "out") |> 
+  as.integer() |> 
+  subtract(1L) |> 
+  sum()
+```
