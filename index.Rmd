@@ -28,6 +28,7 @@ knitr::opts_chunk$set(echo = TRUE)
 * [Day 3](2026_task3.html)
 * [Day 4](2026_task4.html)
 * [Day 5](2026_task5.html)
+* [Day 6](2026_task6.html)
 
 # 2025
 
