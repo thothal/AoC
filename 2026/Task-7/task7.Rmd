@@ -1,0 +1,265 @@
+---
+params:
+   task_nr: 7
+   year: 2026
+title: '`r paste("<span>Task", params$task_nr, "<span class = \"back\"><a href = \"index.html\">", fontawesome::fa("home"), "</a></span></span>")`'
+author: 
+  name: "Thorn Thaler"
+  email: "thorn.thaler@thothal.at"
+date: "`r Sys.Date()`"
+knit: (function(inputFile, encoding) {
+   year <- basename(dirname(dirname(inputFile)))
+   
+   o_file <- sprintf("%s_%s", year, 
+                     tools::file_path_sans_ext(basename(inputFile)))
+                     
+   rmarkdown::render(inputFile, encoding = encoding, 
+                     output_file = o_file, output_dir = here::here("docs"))
+   })
+output: 
+  rmdformats::downcute:
+    highlight: tango
+    use_bookdown: TRUE
+    mathjax: TRUE
+    lightbox: TRUE
+    gallery: TRUE
+editor_options: 
+  chunk_output_type: console
+---
+
+```{css custom-css, echo = FALSE}
+.page-content  .figure {
+  width: 100%;
+}
+
+.back {
+  font-size: 2rem;
+}
+
+.day-desc {
+  border: 2px dotted;
+  border-radius: 6px;
+  border-color: var(--blockquote-border-color);
+  padding: 0 20px;
+}
+```
+
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, fig.align = "center",
+                      dev.args = list(bg = "transparent"))
+## Define a function to write text in typewriter font
+tt <- function(x) {
+  if (knitr::is_latex_output()) {
+    sprintf("\\texttt{%s}", as.character(x))
+  } else if (knitr::is_html_output()) {
+    sprintf("<tt>%s</tt>", as.character(x))
+  } else {
+    x
+  }
+}
+
+```
+
+# Setup
+
+## Libraries
+
+```{r libs, warning = FALSE}
+library(httr)
+library(xml2)
+library(magrittr)
+library(dplyr)
+library(purrr)
+library(stringr)
+```
+
+## Retrieve Data from `r tt("AoC")`
+
+
+```{r get-data, cache = FALSE, messages = FALSE}
+session_cookie <- set_cookies(session = keyring::key_get("AoC-GitHub-Cookie"))
+base_url <- paste0("https://adventofcode.com/", params$year, "/day/", params$task_nr)
+puzzle <- GET(base_url,
+              session_cookie) |> 
+  content(encoding = "UTF-8") |> 
+  xml_find_all("///article") |> 
+  lapply(as.character)
+
+parse_puzzle_data <- function(text_block = readClipboard()) {
+  if (length(text_block) == 1L) {
+    text_block <- text_block |> 
+      str_split("\n") |> 
+      extract2(1L)
+  }
+  text_block <- text_block |> 
+    keep(nzchar)
+  wp <- text_block |> 
+    str_extract_all("[A-Z]+")
+  ty <- case_when(
+    str_detect(text_block, "between") ~ "BTW",
+    str_detect(text_block, "from") ~ "OFFSET",
+    str_detect(text_block, "at") ~ "POS"
+  )
+  num <- str_extract_all(text_block, "-?\\d+")
+  ref <- vector("list", length(text_block))
+  ref[ty == "BTW"] <- map(wp[ty == "BTW"], ~ .x[-1L])
+  ref[ty == "OFFSET"] <- map(wp[ty == "OFFSET"], ~ .x[2L])
+  tibble(
+    tile = map_chr(wp, ~ .x[1L]),
+    type = ty,
+    ref = ref,
+    delta_x = case_when(
+      ty %in% c("OFFSET", "POS") ~ map_int(num, ~ as.integer(.x[1L])),
+      .default = NA_integer_),
+    delta_y = case_when(
+      ty %in% c("OFFSET", "POS") ~ map_int(num, ~ as.integer(.x[2L])),
+      .default = NA_integer_)
+    
+  )
+}
+
+puzzle_data <- local({
+  GET(paste0(base_url, "/input"),
+      session_cookie) |> 
+    content(encoding = "UTF-8") |> 
+    parse_puzzle_data()
+})
+```
+
+```{r example-data, eval = interactive(), echo = FALSE}
+example_data <- parse_puzzle_data()
+```
+
+# Puzzle Day `r params$task_nr`
+
+## Part 1
+
+### Description
+
+```{r show-puzzle-a, echo = FALSE, results = "asis"}
+cat(puzzle[[1]])
+```
+
+### Solution
+
+Instead of resolving tiles one after another, we translate all instructions
+into one system of linear equations and solve it for every tile at once. This
+avoids any special handling of the order in which tiles depend on each other.
+
+**From instructions to equations.** The x- and y-coordinates are independent
+of each other, so the same coefficient matrix $A$ is used for both, with two
+different right-hand sides $X$ and $Y$. Each line of the input becomes one row
+of the system:
+
+| Type | Instruction | Equation (per coordinate) | Row of $A$ | RHS |
+|------|----------------|--------------|----------------|---------|
+|`POS`|`T is at p`|$t = p$|$+1$ at $T$|$p$|
+|`OFFSET`|`T is d from R`|$t - r = d$|$+1$ at $T$, $-1$ at $R$|$d$|
+|`BTW`|`T is between A and B`|$2t - a - b = 0$|$+2$ at $T$, $-1$ at $A$ and $B$|$0$|
+
+The midpoint equation $t = (a + b)/2$ is multiplied by 2, so that all
+coefficients are integers. Stacking all rows gives
+
+$$
+A \begin{pmatrix} x_1 \\ \vdots \\ x_n \end{pmatrix} = X,
+\qquad
+A \begin{pmatrix} y_1 \\ \vdots \\ y_n \end{pmatrix} = Y,
+$$
+
+where
+
+- every **row** of $A$ corresponds to one input line,
+- every **column** corresponds to one tile name (`nm`, all names occurring as
+  `tile` or `ref`),
+- `delta_x` and `delta_y` from the parsed input supply the right-hand sides
+  directly; for `BTW` rows they are set to $0$.
+
+`find_position()` builds $A$ in a single loop over the input lines. In the
+code, `A[i, r] <- A[i, r] - 1` subtracts 1 for both reference tiles of a `BTW`
+line at once, because `r` contains two names.
+
+**Structure of the system.**
+
+- **Sparse:** each row has only one, two or three non-zero entries.
+- **Only `POS` rows anchor the system.** The coefficients of `OFFSET` rows
+  $(1, -1)$ and `BTW` rows $(2, -1, -1)$ sum to zero. These rows only describe
+  *relative* positions and do not change if all tiles are shifted by the same
+  amount. Only `POS` rows (row sum $1$) fix tiles in absolute space. A tile is
+  therefore determined only if a chain of equations connects it to at least
+  one absolute position.
+- **Dependencies in any direction.** The equations make no distinction between
+  a tile and the tiles it refers to. A tile can be determined from its
+  references, but a reference can equally be determined from the tile, and
+  mutually dependent tiles are simply solved together.
+- **Rank-deficient, but the tiles we need are identifiable.** The input contains
+  distractor lines, e.g. a tile defined only relative to another unknown tile.
+  These are not anchored to any `POS` line. As a result, $A$ does not have full
+  column rank, and not every tile has a unique solution. `SHOVEL`, however, is
+  fully determined by its equations: every solution of the system assigns it
+  the same coordinates.
+
+**Solving.** The system is solved with `lm.fit()`, once for $X$ and once for
+$Y$. Internally `lm.fit()` uses a pivoted QR decomposition that tolerates rank
+deficiency: tiles that cannot be determined are returned as `NA`, while all
+identifiable tiles receive their exact coordinates. A plain `qr.solve()` would
+fail here, because it requires $A$ to have full column rank.
+
+The results are rounded to integers, because floating-point arithmetic can
+return values such as `10184.9999999997`, and stored as a named list with one
+`c(x, y)` vector per tile. The answer is `pos$SHOVEL`.
+
+```{r get-solution-1}
+find_position <- function(map) {
+  nm <- c(map$tile, unlist(map$ref)) |> 
+    unique()
+  A <- matrix(0, nrow(map), length(nm), dimnames = list(NULL, nm))
+  X <- map$delta_x
+  Y <- map$delta_y
+  for (i in seq_len(nrow(map))) {
+    t <- map$tile[i]
+    r <- map$ref[[i]]
+    if (map$type[i] == "POS") {
+      # t = p
+      A[i, t] <- 1 
+    } else if (map$type[i] == "OFFSET") {
+      ## t - r = d
+      A[i, t] <- 1
+      A[i, r] <- -1
+    } else if ((map$type[i] == "BTW")) {
+      ## 2t - a - b = 0
+      A[i, t] <- 2
+      A[i, r] <- A[i, r] - 1
+      X[i] <- Y[i] <- 0
+    }
+  }
+
+  x <- lm.fit(A, X)$coefficients
+  y <- lm.fit(A, Y)$coefficients
+  map2(x, y, ~ c(x = as.integer(round(.x)), y = as.integer(round(.y)))) |> 
+    set_names(nm)
+}
+
+pos <- find_position(puzzle_data)
+
+paste(pos$SHOVEL, collapse = ",")
+
+```
+
+## Part 2
+
+### Description
+
+```{r show-puzzle-b, echo = FALSE, results = "asis", eval = length(puzzle) > 1}
+cat(puzzle[[2]])
+```
+
+### Solution
+
+`find_position()` has already computed the coordinates of every tile that the
+instructions determine, not just `SHOVEL`. So there is nothing new to compute:
+we only look up the result in the same list, `pos$X`.
+
+```{r get-solution-2}
+paste(pos$X, collapse = ",")
+```
