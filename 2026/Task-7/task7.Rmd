@@ -20,7 +20,7 @@ output:
   rmdformats::downcute:
     highlight: tango
     use_bookdown: TRUE
-    mathjax: NULL
+    mathjax: TRUE
     lightbox: TRUE
     gallery: TRUE
 editor_options: 
@@ -72,8 +72,6 @@ library(magrittr)
 library(dplyr)
 library(purrr)
 library(stringr)
-library(igraph)
-library(tidyr)
 ```
 
 ## Retrieve Data from `r tt("AoC")`
@@ -145,227 +143,106 @@ cat(puzzle[[1]])
 
 ### Solution
 
+Instead of resolving tiles one after another, we translate all instructions
+into one system of linear equations and solve it for every tile at once. This
+avoids any special handling of the order in which tiles depend on each other.
+
+**From instructions to equations.** The x- and y-coordinates are independent
+of each other, so the same coefficient matrix $A$ is used for both, with two
+different right-hand sides $X$ and $Y$. Each line of the input becomes one row
+of the system:
+
+| Type | Instruction | Equation (per coordinate) | Row of $A$ | RHS |
+|------|----------------|--------------|----------------|---------|
+|`POS`|`T is at p`|$t = p$|$+1$ at $T$|$p$|
+|`OFFSET`|`T is d from R`|$t - r = d$|$+1$ at $T$, $-1$ at $R$|$d$|
+|`BTW`|`T is between A and B`|$2t - a - b = 0$|$+2$ at $T$, $-1$ at $A$ and $B$|$0$|
+
+The midpoint equation $t = (a + b)/2$ is multiplied by 2, so that all
+coefficients are integers. Stacking all rows gives
+
+$$
+A \begin{pmatrix} x_1 \\ \vdots \\ x_n \end{pmatrix} = X,
+\qquad
+A \begin{pmatrix} y_1 \\ \vdots \\ y_n \end{pmatrix} = Y,
+$$
+
+where
+
+- every **row** of $A$ corresponds to one input line,
+- every **column** corresponds to one tile name (`nm`, all names occurring as
+  `tile` or `ref`),
+- `delta_x` and `delta_y` from the parsed input supply the right-hand sides
+  directly; for `BTW` rows they are set to $0$.
+
+`find_position()` builds $A$ in a single loop over the input lines. In the
+code, `A[i, r] <- A[i, r] - 1` subtracts 1 for both reference tiles of a `BTW`
+line at once, because `r` contains two names.
+
+**Structure of the system.**
+
+- **Sparse:** each row has only one, two or three non-zero entries.
+- **Only `POS` rows anchor the system.** The coefficients of `OFFSET` rows
+  $(1, -1)$ and `BTW` rows $(2, -1, -1)$ sum to zero. These rows only describe
+  *relative* positions and do not change if all tiles are shifted by the same
+  amount. Only `POS` rows (row sum $1$) fix tiles in absolute space. A tile is
+  therefore determined only if a chain of equations connects it to at least
+  one absolute position.
+- **Dependencies in any direction.** The equations make no distinction between
+  a tile and the tiles it refers to. A tile can be determined from its
+  references, but a reference can equally be determined from the tile, and
+  mutually dependent tiles are simply solved together.
+- **Rank-deficient, but the tiles we need are identifiable.** The input contains
+  distractor lines, e.g. a tile defined only relative to another unknown tile.
+  These are not anchored to any `POS` line. As a result, $A$ does not have full
+  column rank, and not every tile has a unique solution. `SHOVEL`, however, is
+  fully determined by its equations: every solution of the system assigns it
+  the same coordinates.
+
+**Solving.** The system is solved with `lm.fit()`, once for $X$ and once for
+$Y$. Internally `lm.fit()` uses a pivoted QR decomposition that tolerates rank
+deficiency: tiles that cannot be determined are returned as `NA`, while all
+identifiable tiles receive their exact coordinates. A plain `qr.solve()` would
+fail here, because it requires $A$ to have full column rank.
+
+The results are rounded to integers, because floating-point arithmetic can
+return values such as `10184.9999999997`, and stored as a named list with one
+`c(x, y)` vector per tile. The answer is `pos$SHOVEL`.
+
 ```{r get-solution-1}
-build_graph <- function(map) {
-  nodes <- c(map$tile, unlist(map$ref)) |> 
-    unique() |> 
-    discard(is.na) |>
-    data.frame(name = _) |> 
-    left_join(
-      map |> 
-        filter(type == "POS") |> 
-        mutate(
-          name = tile, 
-          pos = map2(delta_x, delta_y, function(x, y) {
-            if (is.na(x)) {
-              NULL
-            } else {
-              c(x = x, y = y)
-            }
-          }), .keep = "none"), "name")
-  edges_offset <- map |> 
-    filter(type == "OFFSET") |> 
-    uncount(2L, .id = "n") |> 
-    mutate(across(starts_with("delta"), ~ if_else(n == 2L, .x, -.x))) |> 
-    mutate(from = if_else(n == 1L, tile, map_chr(ref, 1L)),
-           to = if_else(n == 1L, map_chr(ref, 1L), tile),
-           weight = map2(delta_x, delta_y, ~ c(x = .x, y = .y)),
-           pair = NA_character_,
-           type,
-           .keep = "none") |> 
-    select(from, to, weight, pair, type) |> 
-    as.data.frame()
-  edges_between <- map |> 
-    filter(type == "BTW") |> 
-    mutate(pair = ref) |> 
-    unnest(cols = c(ref)) |> 
-    mutate(from = ref, 
-           to = tile, 
-           weight = vector("list", n()),
-           pair = map2_chr(pair, ref, ~ setdiff(.x, .y)),
-           type, .keep = "none") |> 
-    select(from, to, weight, pair, type) |> 
-    as.data.frame()
-  edges <- rbind(
-    edges_offset,
-    edges_between
-  )
-  graph_from_data_frame(
-    edges,
-    TRUE, 
-    nodes
-  )
-
-}
-
-set_positions <- function(G) {
-
-  # Restrict graph to the SHOVEL component
-  G <- induced_subgraph(
-    G,
-    subcomponent(G, "SHOVEL", mode = "all")
-  )
-
-  n <- vcount(G)
-
-  # Extract graph information
-  edges <- ends(G, E(G), names = FALSE)
-
-  from <- edges[, 1L]
-  to   <- edges[, 2L]
-
-  offset  <- which(E(G)$type == "OFFSET")
-  between <- which(E(G)$type == "BTW")
-
-  pair <- match(E(G)$pair[between], V(G)$name)
-
-  # Initialize positions
-  pos <- matrix(
-    NA_real_,
-    nrow = n,
-    ncol = 2L,
-    dimnames = list(NULL, c("x", "y"))
-  )
-
-  initial <- V(G)$pos
-  known <- lengths(initial) == 2L
-
-  pos[known, ] <- do.call(rbind, initial[known])
-
-  # Build calculation rules
-  #
-  # OFFSET: B = A + d
-  #
-  # BTW:
-  # B = (A + C) / 2
-  # C = 2B - A
-  # A = 2B - C
-
-  m <- length(offset)
-  k <- length(between)
-
-  target <- c(
-    to[offset],
-    to[between],
-    pair,
-    from[between]
-  )
-
-  dep1 <- c(
-    from[offset],
-    from[between],
-    to[between],
-    to[between]
-  )
-
-  dep2 <- c(
-    rep(0L, m),
-    pair,
-    from[between],
-    pair
-  )
-
-  a <- c(
-    rep(1, m),
-    rep(0.5, k),
-    rep(2, k),
-    rep(2, k)
-  )
-
-  b <- c(
-    rep(0, m),
-    rep(0.5, k),
-    rep(-1, k),
-    rep(-1, k)
-  )
-
-  # Extract offset weights
-  weights <- E(G)$weight[offset]
-
-  dx <- c(
-    vapply(weights, `[[`, numeric(1), 1L),
-    rep(0, 3L * k)
-  )
-
-  dy <- c(
-    vapply(weights, `[[`, numeric(1), 2L),
-    rep(0, 3L * k)
-  )
-
-  # Count dependencies for each rule
-  remaining <- 1L + as.integer(dep2 != 0L)
-
-  # Index rules by dependency
-  rule_id <- seq_along(target)
-
-  dependencies <- split(
-    c(rule_id, rule_id[dep2 != 0L]),
-    c(dep1, dep2[dep2 != 0L])
-  )
-
-  # Initialize queue with known positions
-  queue <- integer(n)
-
-  tail <- sum(known)
-  head <- 1L
-
-  if (tail > 0L) {
-    queue[seq_len(tail)] <- which(known)
-  }
-
-  # Process each positioned node exactly once
-  while (head <= tail) {
-
-    v <- queue[head]
-    head <- head + 1L
-
-    affected <- dependencies[[as.character(v)]]
-
-    if (is.null(affected)) next
-
-    for (r in affected) {
-
-      remaining[r] <- remaining[r] - 1L
-
-      # Wait until all dependencies are known
-      if (remaining[r] != 0L) next
-
-      t <- target[r]
-
-      # Never overwrite an existing position
-      if (known[t]) next
-
-      # Calculate new position
-      pos[t, ] <- a[r] * pos[dep1[r], ] +
-        b[r] * (
-          if (dep2[r] == 0L) {
-            0
-          } else {
-            pos[dep2[r], ]
-          }
-        ) +
-        c(dx[r], dy[r])
-
-      # Mark node as positioned
-      known[t] <- TRUE
-
-      # Add newly positioned node to queue
-      tail <- tail + 1L
-      queue[tail] <- t
+find_position <- function(map) {
+  nm <- c(map$tile, unlist(map$ref)) |> 
+    unique()
+  A <- matrix(0, nrow(map), length(nm), dimnames = list(NULL, nm))
+  X <- map$delta_x
+  Y <- map$delta_y
+  for (i in seq_len(nrow(map))) {
+    t <- map$tile[i]
+    r <- map$ref[[i]]
+    if (map$type[i] == "POS") {
+      # t = p
+      A[i, t] <- 1 
+    } else if (map$type[i] == "OFFSET") {
+      ## t - r = d
+      A[i, t] <- 1
+      A[i, r] <- -1
+    } else if ((map$type[i] == "BTW")) {
+      ## 2t - a - b = 0
+      A[i, t] <- 2
+      A[i, r] <- A[i, r] - 1
+      X[i] <- Y[i] <- 0
     }
   }
 
-  # Store results in graph
-  V(G)$pos <- lapply(seq_len(n), function(i) {
-    if (known[i]) pos[i, ] else NULL
-  })
-
-  G
+  x <- lm.fit(A, X)$coefficients
+  y <- lm.fit(A, Y)$coefficients
+  map2(x, y, ~ c(x = as.integer(round(.x)), y = as.integer(round(.y)))) |> 
+    set_names(nm)
 }
 
-G <- build_graph(puzzle_data)
-sol <- set_positions(G)
-V(sol)["SHOVEL"]$pos[[1L]]
+pos <- find_position(puzzle_data)
+
+paste(pos$SHOVEL, collapse = ",")
 
 ```
 
@@ -379,98 +256,10 @@ cat(puzzle[[2]])
 
 ### Solution
 
-Next, every light gets grid coordinates. Only the positions of lights 1, 2 and 3
-(the *anchors*) are known.
-
-**Idea:** In a grid without holes, the shortest path in the graph has the same
-length as the Manhattan distance $|\Delta x| + |\Delta y|$. So we first compute
-the graph distance from every light to each of the three anchors (matrix `D`).
-
-Positions are then propagated outward from the anchors using a breadth-first
-search. For every unplaced neighbor `z` of a placed light `p`, only the 4
-positions adjacent to `p` are possible. A position `P` is accepted only if it
-meets three conditions:
-
-1. The Manhattan distances from `P` to the three anchors match the graph
-   distances in `D`.
-2. `P` is not already taken by another light.
-3. `P` is directly adjacent to every neighbor of `z` that has already been placed.
-
-Condition 1 alone is not enough. For a light lying diagonally outside the area
-spanned by the three anchors, two positions satisfy the distance condition
-equally well. Conditions 2 and 3 resolve this ambiguity. A light is placed only
-if **exactly one** position meets all three conditions; otherwise it is tried
-again later from another neighbor.
-
-Taken positions are stored in an environment, which serves as a hash table.
-This keeps the occupancy check fast even for large grids.
+`find_position()` has already computed the coordinates of every tile that the
+instructions determine, not just `SHOVEL`. So there is nothing new to compute:
+we only look up the result in the same list, `pos$X`.
 
 ```{r get-solution-2}
-untangle <- function(G) {
-  H <- largest_component(G)
-  n <- vcount(H)
-  anchors <- match(1:3, V(H)$id)
-  goal <- rbind(
-    c(47L, 30L),
-    c(29L, 59L),
-    c(56L, 35L)
-  )
-  D <- distances(H, v = anchors)
-  pos <- matrix(NA_real_, n, 2L)
-  adj <- lapply(as_adj_list(H), as.integer)
-  dirs <- rbind(
-    c(1L, 0L),
-    c(-1L, 0L),
-    c(0L, 1L),
-    c(0L, -1L)
-  )
-
-  # every light lies within max(D[1, ]) steps of anchor 1, plus 1 for candidates
-  m <- max(D[1L, ]) + 1L
-  offset <- goal[1L, ] - m - 1L
-  taken <- matrix(FALSE, 2L * m + 1L, 2L * m + 1L)
-
-  is_taken <- function(P) {
-    taken[P[1L] - offset[1L], P[2L] - offset[2L]]
-  }
-  place <- function(v, P) {
-    pos[v, ] <<- P
-    taken[P[1L] - offset[1L], P[2L] - offset[2L]] <<- TRUE
-  }
-
-  for (k in 1:3) {
-    place(anchors[k], goal[k, ])
-  }
-
-  queue <- integer(n)
-  queue[1:3] <- anchors
-  tail <- 3L
-  i <- 1L
-  while (i <= tail) {
-    p <- queue[i]
-    i <- i + 1L
-    for (z in adj[[p]]) {
-      if (!is.na(pos[z, 1L])) {
-        next
-      }
-      cand <- sweep(dirs, 2L, pos[p, ], "+")
-      nb <- adj[[z]][!is.na(pos[adj[[z]], 1L])]
-      fits <- apply(cand, 1, function(P) {
-        all(abs(P[1] - goal[, 1]) + abs(P[2] - goal[, 2]) == D[, z]) &&
-          !is_taken(P) &&
-          all(abs(pos[nb, 1L] - P[1L]) + abs(pos[nb, 2L] - P[2L]) == 1L)
-      })
-      if (sum(fits) == 1L) {
-        place(z, cand[fits, ])
-        tail <- tail + 1L
-        queue[tail] <- z
-      }
-    }
-  }
-  coords <- data.frame(x = pos[, 1], y = pos[, 2])
-  idx <- V(H)$id == 2026L
-  paste0(coords[idx, 1L], ",", coords[idx, 2L])
-}
-
-untangle(G)
+paste(pos$X, collapse = ",")
 ```
