@@ -128,7 +128,6 @@ puzzle_data <- local({
 ```
 
 ```{r example-data, eval = interactive(), echo = FALSE}
-example_data <- parse_puzzle_data()
 ```
 
 # Puzzle Day `r params$task_nr`
