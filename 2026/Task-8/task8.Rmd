@@ -1,0 +1,275 @@
+---
+params:
+   task_nr: 8
+   year: 2026
+title: '`r paste("<span>Task", params$task_nr, "<span class = \"back\"><a href = \"index.html\">", fontawesome::fa("home"), "</a></span></span>")`'
+author: 
+  name: "Thorn Thaler"
+  email: "thorn.thaler@thothal.at"
+date: "`r Sys.Date()`"
+knit: (function(inputFile, encoding) {
+   year <- basename(dirname(dirname(inputFile)))
+   
+   o_file <- sprintf("%s_%s", year, 
+                     tools::file_path_sans_ext(basename(inputFile)))
+                     
+   rmarkdown::render(inputFile, encoding = encoding, 
+                     output_file = o_file, output_dir = here::here("docs"))
+   })
+output: 
+  rmdformats::downcute:
+    highlight: tango
+    use_bookdown: TRUE
+    mathjax: TRUE
+    lightbox: TRUE
+    gallery: TRUE
+editor_options: 
+  chunk_output_type: console
+---
+
+```{css custom-css, echo = FALSE}
+.page-content  .figure {
+  width: 100%;
+}
+
+.back {
+  font-size: 2rem;
+}
+
+.day-desc {
+  border: 2px dotted;
+  border-radius: 6px;
+  border-color: var(--blockquote-border-color);
+  padding: 0 20px;
+}
+```
+
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, fig.align = "center",
+                      dev.args = list(bg = "transparent"))
+## Define a function to write text in typewriter font
+tt <- function(x) {
+  if (knitr::is_latex_output()) {
+    sprintf("\\texttt{%s}", as.character(x))
+  } else if (knitr::is_html_output()) {
+    sprintf("<tt>%s</tt>", as.character(x))
+  } else {
+    x
+  }
+}
+
+```
+
+# Setup
+
+## Libraries
+
+```{r libs, warning = FALSE}
+library(httr)
+library(xml2)
+library(magrittr)
+library(dplyr)
+library(purrr)
+library(stringi)
+library(stringr)
+```
+
+## Retrieve Data from `r tt("AoC")`
+
+
+```{r get-data, cache = FALSE, messages = FALSE}
+session_cookie <- set_cookies(session = keyring::key_get("AoC-GitHub-Cookie"))
+base_url <- paste0("https://adventofcode.com/", params$year, "/day/", params$task_nr)
+puzzle <- GET(base_url,
+              session_cookie) |> 
+  content(encoding = "UTF-8") |> 
+  xml_find_all("///article") |> 
+  lapply(as.character)
+
+parse_puzzle_data <- function(text_block = readClipboard()) {
+  if (length(text_block) == 1L) {
+    text_block <- text_block |> 
+      str_split("\n") |> 
+      extract2(1L)
+  }
+ text_block <- text_block |> 
+    keep(nzchar)
+ res <- str_remove_all(text_block, "Seed: |Password start: |Password length: ") |> 
+   as.list() |> 
+   set_names(c("seed", "start", "len"))
+ res[2:3] <- map(res[2:3], as.integer)
+ res
+}
+
+puzzle_data <- local({
+  GET(paste0(base_url, "/input"),
+      session_cookie) |> 
+    content(encoding = "UTF-8") |> 
+    parse_puzzle_data()
+})
+```
+
+```{r example-data, eval = interactive(), echo = FALSE}
+example_data <- list(
+  seed = "abcde",
+  start = 60L,
+  len = 8L
+)
+```
+
+# Puzzle Day `r params$task_nr`
+
+## Part 1
+
+### Description
+
+```{r show-puzzle-a, echo = FALSE, results = "asis"}
+cat(puzzle[[1]])
+```
+
+### Solution
+
+We first generate the password sequentially, following the original construction rule. 
+Starting with the seed, iteration $n$ takes the characters at positions $n$ through 
+$2n-1$, reverses their order, and appends them to the existing string.
+
+Since iteration $n$ adds exactly $n$ characters, the password grows by $1+2+\cdots+n$ 
+characters after $n$ iterations. We repeat this process until the password is long enough 
+to extract the requested substring.
+
+This straightforward approach works well for small positions, but becomes increasingly 
+expensive for large positions because it generates all preceding characters, even though 
+we only need a small portion of the result.
+
+
+```{r get-solution-1}
+generate_password <- function(seed, start, len) {
+  pw <- seed
+  rnd <- 1L
+  while (str_length(pw) < start + len) {
+    suffix <- str_sub(pw, rnd, 2L * rnd - 1L) |> 
+      stri_reverse() 
+    pw <- paste0(pw, suffix)
+    rnd <- rnd + 1L
+  }
+  str_sub(pw, start, start + len - 1L)
+}
+generate_password(puzzle_data$seed, puzzle_data$start, puzzle_data$len)
+```
+
+## Part 2
+
+### Description
+
+```{r show-puzzle-b, echo = FALSE, results = "asis", eval = length(puzzle) > 1}
+cat(puzzle[[2]])
+```
+
+### Solution
+
+For very large positions, generating the entire password is no longer feasible. Instead, 
+we determine where each requested character originally came from and trace its position 
+backwards until we reach the seed.
+
+Let $m$ be the length of the seed and $k$ the position of a character we want to retrieve. 
+Since iteration $n$ appends exactly $n$ characters, the total number of characters added
+after $n$ iterations is the triangular number
+
+$$
+1+2+\cdots+n=\frac{n(n+1)}{2}.
+$$
+
+Including the seed, the password therefore has length
+
+$$
+m+\frac{n(n+1)}{2}.
+$$
+
+To determine which iteration generated the character at position $k$, we find the smallest 
+integer $n$ satisfying
+
+$$
+m+\frac{n(n+1)}{2}\geq k.
+$$
+
+Rearranging gives
+
+$$
+n^2+n-2(k-m)\geq 0.
+$$
+
+Solving the corresponding quadratic equation and rounding up yields
+
+$$
+\boxed{n=\left\lceil\frac{\sqrt{1+8(k-m)}-1}{2}\right\rceil}.
+$$
+
+We now know which iteration produced the character. Next, we need to determine where that 
+character was copied from.
+
+Before iteration $n$, the password has length
+
+$$
+L=m+\frac{n(n-1)}{2}.
+$$
+
+The new block therefore occupies positions $L+1$ through $L+n$. It is constructed by
+reversing the existing characters at positions $n$ through $2n-1$.
+
+Consequently, the first character of the new block comes from position $2n-1$, the second 
+from $2n-2$, and so on. For a character at position $k$, its offset within the new block 
+is $k-L$. Its original position is therefore
+
+$$
+k'=(2n-1)-(k-L-1),
+$$
+
+which simplifies to
+
+$$
+\boxed{k'=L+2n-k}.
+$$
+
+This gives us a direct mapping from any generated position to the earlier position from 
+which its character was copied.
+
+If $k'$ is still beyond the seed, we repeat the same calculation. Since each step moves to 
+an earlier position, we eventually reach a position within the original seed, where the 
+character can be retrieved directly.
+
+The implementation applies this process to all requested positions simultaneously. It 
+initializes a vector containing the positions from `start` to `start + len - 1`, 
+repeatedly maps all positions outside the seed backwards, and finally extracts the 
+corresponding seed characters. Concatenating these characters produces the requested 
+substring.
+
+Unlike the brute-force approach, the computational effort depends primarily on the number 
+of requested characters and the number of backward-mapping steps, rather than the total 
+length of the password. This allows us to retrieve characters even at positions 
+around $10^{14}$ without constructing the preceding password.
+
+
+```{r get-solution-2}
+get_password <- function(seed, start, len) {
+  m <- nchar(seed)
+  pos <- seq(from = start, length.out = len)
+
+  while (any(pos > m)) {
+    idx <- which(pos > m)
+    k <- pos[idx]
+
+    n <- ceiling((sqrt(1 + 8 * (k - m)) - 1) / 2)
+    L <- m + n * (n - 1) / 2
+
+    pos[idx] <- L + 2 * n - k
+  }
+
+  paste0(
+    substring(seed, pos, pos),
+    collapse = ""
+  )
+}
+
+get_password(puzzle_data$seed, puzzle_data$start + 100000000000000, puzzle_data$len)
+```
