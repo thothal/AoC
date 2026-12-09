@@ -1,0 +1,449 @@
+---
+params:
+   task_nr: 9
+   year: 2026
+title: '`r paste("<span>Task", params$task_nr, "<span class = \"back\"><a href = \"index.html\">", fontawesome::fa("home"), "</a></span></span>")`'
+author: 
+  name: "Thorn Thaler"
+  email: "thorn.thaler@thothal.at"
+date: "`r Sys.Date()`"
+knit: (function(inputFile, encoding) {
+   year <- basename(dirname(dirname(inputFile)))
+   
+   o_file <- sprintf("%s_%s", year, 
+                     tools::file_path_sans_ext(basename(inputFile)))
+                     
+   rmarkdown::render(inputFile, encoding = encoding, 
+                     output_file = o_file, output_dir = here::here("docs"))
+   })
+output: 
+  rmdformats::downcute:
+    highlight: tango
+    use_bookdown: TRUE
+    mathjax: TRUE
+    lightbox: TRUE
+    gallery: TRUE
+editor_options: 
+  chunk_output_type: console
+---
+
+```{css custom-css, echo = FALSE}
+.page-content  .figure {
+  width: 100%;
+}
+
+.back {
+  font-size: 2rem;
+}
+
+.day-desc {
+  border: 2px dotted;
+  border-radius: 6px;
+  border-color: var(--blockquote-border-color);
+  padding: 0 20px;
+}
+```
+
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, fig.align = "center",
+                      dev.args = list(bg = "transparent"))
+## Define a function to write text in typewriter font
+tt <- function(x) {
+  if (knitr::is_latex_output()) {
+    sprintf("\\texttt{%s}", as.character(x))
+  } else if (knitr::is_html_output()) {
+    sprintf("<tt>%s</tt>", as.character(x))
+  } else {
+    x
+  }
+}
+
+```
+
+# Setup
+
+## Libraries
+
+```{r libs, warning = FALSE}
+library(httr)
+library(xml2)
+library(magrittr)
+library(dplyr)
+library(purrr)
+library(stringr)
+library(igraph)
+```
+
+## Retrieve Data from `r tt("AoC")`
+
+
+```{r get-data, cache = FALSE, messages = FALSE}
+session_cookie <- set_cookies(session = keyring::key_get("AoC-GitHub-Cookie"))
+base_url <- paste0("https://adventofcode.com/", params$year, "/day/", params$task_nr)
+puzzle <- GET(base_url,
+              session_cookie) |> 
+  content(encoding = "UTF-8") |> 
+  xml_find_all("///article") |> 
+  lapply(as.character)
+
+parse_puzzle_data <- function(text_block = readClipboard()) {
+  if (length(text_block) == 1L) {
+    text_block <- text_block |> 
+      str_split("\n") |> 
+      extract2(1L)
+  }
+  text_block |> 
+    keep(nzchar) |> 
+    str_split("") |> 
+    do.call(rbind, args = _)
+}
+
+puzzle_data <- local({
+  GET(paste0(base_url, "/input"),
+      session_cookie) |> 
+    content(encoding = "UTF-8") |> 
+    parse_puzzle_data()
+})
+```
+
+```{r example-data, eval = interactive(), echo = FALSE}
+```
+
+# Puzzle Day `r params$task_nr`
+
+## Part 1
+
+### Description
+
+```{r show-puzzle-a, echo = FALSE, results = "asis"}
+cat(puzzle[[1]])
+```
+
+### Solution
+
+The repair algorithm represents each cell's possible connections as a bitmask: left, 
+right, up, and down correspond to the values 1, 2, 4, and 8. An unresolved cell initially 
+allows all four directions, while each pipe allows exactly two.
+
+Each iteration identifies mutually compatible neighboring cells using vectorized 
+operations. An unresolved cell is filled when exactly two known neighbors determine its 
+shape; otherwise, the algorithm uses its remaining possible connections if exactly two 
+remain. Updates are applied simultaneously, and the process stops when no further cells 
+can be resolved.
+
+Finally, the printing time is calculated by multiplying each pipe's cost by its 
+position-dependent weight and summing the results.
+
+
+```{r get-solution-1}
+repair_traces <- function(map) {
+  # Connection bits: left = 1, right = 2, up = 4, down = 8.
+  masks <- c(
+    "." = 15L, "#" = 0L, "-" = 3L, "|" = 12L,
+    "L" = 6L, "J" = 5L, "F" = 10L, "7" = 9L
+  )
+
+  code <- unname(masks[as.vector(map)])
+
+  # Only masks containing exactly two directions represent pipes.
+  # Add one because R uses one-based indexing.
+  pipe <- rep(NA_character_, 16L)
+  pipe[unname(masks[c("-", "|", "L", "J", "F", "7")]) + 1L] <-
+    c("-", "|", "L", "J", "F", "7")
+
+  n <- nrow(map)
+  size <- length(map)
+
+  # R stores matrices column-wise: horizontal neighbors differ by n.
+  h_from <- seq_len(size - n)
+  h_to <- h_from + n
+  v_from <- which(seq_len(size) %% n != 0L)
+  v_to <- v_from + 1L
+
+  stable <- FALSE
+  while(!stable) {
+    # Track all possible connections separately from known pipe connections.
+    available <- known <- integer(size)
+    
+    h <- which(
+      bitwAnd(code[h_from], 2L) != 0L &
+        bitwAnd(code[h_to], 1L) != 0L
+    )
+    
+    a <- h_from[h]
+    b <- h_to[h]
+    
+    available[a] <- available[a] + 2L
+    available[b] <- available[b] + 1L
+    known[a] <- known[a] + 2L * (code[b] != 15L)
+    known[b] <- known[b] + 1L * (code[a] != 15L)
+    
+    v <- which(
+      bitwAnd(code[v_from], 8L) != 0L &
+        bitwAnd(code[v_to], 4L) != 0L
+    )
+    
+    a <- v_from[v]
+    b <- v_to[v]
+    
+    available[a] <- available[a] + 8L
+    available[b] <- available[b] + 4L
+    known[a] <- known[a] + 8L * (code[b] != 15L)
+    known[b] <- known[b] + 4L * (code[a] != 15L)
+    
+    # Prefer two known connections; otherwise try the available connections.
+    chosen <- known
+    fallback <- is.na(pipe[known + 1L])
+    chosen[fallback] <- available[fallback]
+    
+    # Apply all deductions together, preserving existing pipes.
+    update <- which(
+      code == 15L & !is.na(pipe[chosen + 1L])
+    )
+    code[update] <- chosen[update]
+    stable <- !length(update)
+  }
+
+  symbols <- pipe
+  symbols[c(1L, 16L)] <- c("#", ".")
+  map[] <- symbols[code + 1L]
+  map
+}
+
+get_print_times <- function(map) {
+  costs <- c(
+    "|" = 2, "-" = 3, "F" = 5,
+    "7" = 7, "L" = 11, "J" = 13,
+    "." = 0, "#" = 0
+  )
+
+  values <- unname(costs[as.vector(map)])
+
+  # Recover zero-based row and column coordinates from column-major indices.
+  i <- seq_along(map) - 1L
+
+  sum(
+    (1 + i %% nrow(map) + 1000 * (i %/% nrow(map))) * values
+  )
+}
+
+repaired <- repair_traces(puzzle_data)
+get_print_times(repaired)
+
+```
+
+## Part 2
+
+### Description
+
+```{r show-puzzle-b, echo = FALSE, results = "asis", eval = length(puzzle) > 1}
+cat(puzzle[[2]])
+```
+
+### Solution
+
+The complete solver combines constraint propagation with backtracking. Each unresolved 
+cell starts with a domain containing all six pipe shapes; existing pipes and blocked 
+cells have fixed domains. These domains are encoded as bitsets, separate from the 
+bitmasks describing pipe directions.
+
+Precomputed lookup tables identify which shapes remain compatible with each neighboring 
+domain. The solver first removes shapes that point outside the grid, then repeatedly
+filters neighboring domains until no further deductions are possible. A branch is 
+rejected if any domain becomes empty or the remaining possible connections cannot connect 
+all non-blocked cells. This connectivity check also rejects closed loops that exclude 
+other required cells.
+
+If ambiguity remains, the solver branches on the cell with the fewest possible shapes and 
+recursively tries each choice. Once every domain contains a single shape, mutual 
+compatibility gives every pipe exactly two connections, and connectivity guarantees one
+closed loop covering the entire non-blocked grid. The algorithm returns the first valid 
+solution rather than minimizing its printing time.
+
+
+```{r get-solution-2}
+solve_grid <- function(map) {
+
+  symbols <- c("-", "|", "L", "J", "F", "7", "#")
+
+  # Connection bits: left = 1, right = 2, up = 4, down = 8.
+  masks <- c(3L, 12L, 6L, 5L, 10L, 9L, 0L)
+
+  # Domain bits represent candidate shapes, not connection directions.
+  bits <- bitwShiftL(1L, 0:6)
+  input <- as.vector(map)
+
+  size <- length(map)
+  n <- nrow(map)
+  required <- sum(input != "#")
+
+
+  i <- seq_len(size) - 1L
+  color <- (i %% n + i %/% n) %% 2L
+
+  # Existing symbols are fixed; "." allows all six pipes but not "#".
+  domain <- bits[match(input, symbols)]
+  domain[input == "."] <- 63L
+
+  directions <- c(1L, 2L, 4L, 8L)
+  reverse <- c(2L, 1L, 8L, 4L)
+
+  on <- outer(masks, directions, bitwAnd) != 0L
+  off <- as.integer(colSums((!on) * bits))
+
+  # Cache compatibility, possible directions, and sizes for all domains.
+  support <- matrix(0L, 128L, 4L)
+  possible <- integer(128L)
+  counts <- integer(128L)
+
+  for (d in 0:127) {
+    present <- bitwAnd(d, bits) != 0L
+
+    counts[d + 1L] <- sum(present)
+    possible[d + 1L] <- sum(
+      directions[colSums(on[present, , drop = FALSE]) > 0L]
+    )
+
+    for (k in 1:4) {
+      neighbor_on <- bitwAnd(masks, reverse[k]) != 0L
+
+      # Neighboring shapes must agree on whether their shared edge exists.
+      allowed <- (
+        on[, k] & any(present & neighbor_on)
+      ) | (
+        !on[, k] & any(present & !neighbor_on)
+      )
+
+      support[d + 1L, k] <- sum(bits[allowed])
+    }
+  }
+
+  # Remove shapes whose connections would leave the grid.
+  left <- seq_len(n)
+  right <- seq.int(size - n + 1L, size)
+  top <- seq.int(1L, size, by = n)
+  bottom <- seq.int(n, size, by = n)
+
+  domain[left] <- bitwAnd(domain[left], off[1L])
+  domain[right] <- bitwAnd(domain[right], off[2L])
+  domain[top] <- bitwAnd(domain[top], off[3L])
+  domain[bottom] <- bitwAnd(domain[bottom], off[4L])
+
+  # Precompute neighboring indices using column-major matrix storage.
+  h_from <- seq_len(size - n)
+  h_to <- h_from + n
+  v_from <- which(seq_len(size) %% n != 0L)
+  v_to <- v_from + 1L
+
+  # A zero entry indicates that no neighbor exists in that direction.
+  neighbors <- matrix(0L, size, 4L)
+  neighbors[h_from, 2L] <- h_to
+  neighbors[h_to, 1L] <- h_from
+  neighbors[v_from, 4L] <- v_to
+  neighbors[v_to, 3L] <- v_from
+
+  start <- which(input != "#")[1L]
+
+  connected <- function(d) {
+    # Called after propagation, when possible connections are reciprocal.
+    links <- neighbors
+    can <- possible[d + 1L]
+
+    for (k in 1:4) {
+      links[bitwAnd(can, directions[k]) == 0L, k] <- 0L
+    }
+
+    seen <- logical(size)
+    seen[start] <- TRUE
+    frontier <- start
+    reached <- 1L
+
+    # Breadth-first traversal of the remaining possible connections.
+    while (length(frontier)) {
+      next_cells <- as.vector(links[frontier, , drop = FALSE])
+      next_cells <- unique(next_cells[next_cells > 0L])
+
+      frontier <- next_cells[!seen[next_cells]]
+      seen[frontier] <- TRUE
+      reached <- reached + length(frontier)
+    }
+
+    reached == required
+  }
+
+  propagate <- function(d) {
+    repeat {
+      # An empty domain makes this branch impossible.
+      if (any(d == 0L)) {
+        return(NULL)
+      }
+      before <- d
+
+      # Filter each endpoint against the other endpoint's current domain.
+      d[h_from] <- bitwAnd(
+        d[h_from], support[d[h_to] + 1L, 2L]
+      )
+      d[h_to] <- bitwAnd(
+        d[h_to], support[d[h_from] + 1L, 1L]
+      )
+      d[v_from] <- bitwAnd(
+        d[v_from], support[d[v_to] + 1L, 4L]
+      )
+      d[v_to] <- bitwAnd(
+        d[v_to], support[d[v_from] + 1L, 3L]
+      )
+
+      if (identical(d, before)) {
+        break
+      }
+    }
+
+    # Reject disconnected regions, including premature closed subloops.
+    if (!connected(d)) {
+      return(NULL)
+    }
+    d
+  }
+
+  search <- function(d) {
+    d <- propagate(d)
+    if (is.null(d)) {
+      return(NULL)
+    }
+
+    count <- counts[d + 1L]
+    unresolved <- which(count > 1L)
+
+    if (!length(unresolved)) {
+      return(d)
+    }
+
+    # Minimum remaining values: branch on the most constrained cell.
+    cell <- unresolved[which.min(count[unresolved])]
+    choices <- bits[bitwAnd(d[cell], bits) != 0L]
+
+    for (choice in choices) {
+      # Keep the parent domains unchanged for subsequent alternatives.
+      branch <- d
+      branch[cell] <- choice
+
+      result <- search(branch)
+      if (!is.null(result)) {
+        return(result)
+      }
+    }
+    NULL
+  }
+
+  result <- search(domain)
+
+  # Convert singleton domains back to symbols, preserving matrix attributes.
+  map[] <- symbols[match(result, bits)]
+  map
+}
+
+solved <- solve_grid(puzzle_data)
+get_print_times(solved)
+
+```
