@@ -111,11 +111,6 @@ puzzle_data <- local({
 ```
 
 ```{r example-data, eval = interactive(), echo = FALSE}
-example_data <- list(
-  seed = "abcde",
-  start = 60L,
-  len = 8L
-)
 ```
 
 # Puzzle Day `r params$task_nr`
