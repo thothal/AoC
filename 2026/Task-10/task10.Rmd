@@ -1,0 +1,527 @@
+---
+params:
+   task_nr: 10
+   year: 2026
+title: '`r paste("<span>Task", params$task_nr, "<span class = \"back\"><a href = \"index.html\">", fontawesome::fa("home"), "</a></span></span>")`'
+author: 
+  name: "Thorn Thaler"
+  email: "thorn.thaler@thothal.at"
+date: "`r Sys.Date()`"
+knit: (function(inputFile, encoding) {
+   year <- basename(dirname(dirname(inputFile)))
+   
+   o_file <- sprintf("%s_%s", year, 
+                     tools::file_path_sans_ext(basename(inputFile)))
+                     
+   rmarkdown::render(inputFile, encoding = encoding, 
+                     output_file = o_file, output_dir = here::here("docs"))
+   })
+output: 
+  rmdformats::downcute:
+    highlight: tango
+    use_bookdown: TRUE
+    mathjax: TRUE
+    lightbox: TRUE
+    gallery: TRUE
+editor_options: 
+  chunk_output_type: console
+---
+
+```{css custom-css, echo = FALSE}
+.page-content  .figure {
+  width: 100%;
+}
+
+.back {
+  font-size: 2rem;
+}
+
+.day-desc {
+  border: 2px dotted;
+  border-radius: 6px;
+  border-color: var(--blockquote-border-color);
+  padding: 0 20px;
+}
+```
+
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, fig.align = "center",
+                      dev.args = list(bg = "transparent"))
+## Define a function to write text in typewriter font
+tt <- function(x) {
+  if (knitr::is_latex_output()) {
+    sprintf("\\texttt{%s}", as.character(x))
+  } else if (knitr::is_html_output()) {
+    sprintf("<tt>%s</tt>", as.character(x))
+  } else {
+    x
+  }
+}
+
+```
+
+# Setup
+
+## Libraries
+
+```{r libs, warning = FALSE}
+library(httr)
+library(xml2)
+library(magrittr)
+library(dplyr)
+library(purrr)
+library(stringr)
+library(collections)
+```
+
+## Retrieve Data from `r tt("AoC")`
+
+
+```{r get-data, cache = FALSE, messages = FALSE}
+session_cookie <- set_cookies(session = keyring::key_get("AoC-GitHub-Cookie"))
+base_url <- paste0("https://adventofcode.com/", params$year, "/day/", params$task_nr)
+puzzle <- GET(base_url,
+              session_cookie) |> 
+  content(encoding = "UTF-8") |> 
+  xml_find_all("///article") |> 
+  lapply(as.character)
+
+parse_puzzle_data <- function(text_block = readClipboard()) {
+  if (length(text_block) == 1L) {
+    text_block <- text_block |> 
+      str_split("\n") |> 
+      extract2(1L)
+  }
+  text_block <- text_block |> 
+    keep(nzchar)
+  n <- str_length(text_block)
+  text_block |> 
+    split(n) |> 
+    map(~ str_split(.x, "") |> 
+          do.call(rbind, args = _))
+}
+
+puzzle_data <- local({
+  GET(paste0(base_url, "/input"),
+      session_cookie) |> 
+    content(encoding = "UTF-8") |> 
+    parse_puzzle_data()
+})
+```
+
+```{r example-data, eval = interactive(), echo = FALSE}
+```
+
+# Puzzle Day `r params$task_nr`
+
+## Part 1
+
+### Description
+
+```{r show-puzzle-a, echo = FALSE, results = "asis"}
+cat(puzzle[[1]])
+```
+
+### Solution
+
+
+In the first part, each robot can be controlled independently. The objective is to find 
+the shortest path from each robot's starting position (@) to its shelter (S).
+Since all movements have equal cost, Breadth-First Search (BFS) is used to determine the 
+shortest path length.
+The algorithm works as follows:
+
+1. Split the maze: Each region is divided into smaller, independent mazes, each containing 
+one robot and one shelter.
+2. Initialize BFS: Starting from the robot's position, a FIFO queue is used to explore 
+reachable cells. A distance matrix tracks the minimum number of steps required to reach 
+each cell.
+3. Explore neighbors: For each visited cell, the algorithm considers the four possible 
+movements (up, right, down, left). Walls, out-of-bounds positions, and previously visited 
+cells are excluded.
+4. Find the shortest path: Because BFS explores positions in increasing order of distance, 
+the first time the shelter is reached guarantees the shortest possible path length.
+To improve efficiency, the queue is preallocated and managed using separate head and tail 
+indices, avoiding repeated memory allocation.The shortest path lengths are summed within 
+each region, and the resulting regional totals are multiplied to obtain the final answer.
+
+
+```{r get-solution-1}
+split_maze <- function(mother_maze) {
+  wall_ids <- apply(mother_maze, 2, \(col) all(unique(col) == "#")) |> 
+    which()
+  map2(head(wall_ids, -1L),
+       tail(wall_ids, -1L),
+       ~ mother_maze[, .x:.y])
+}
+
+get_shortest_path <- function(maze) {
+  dirs <- rbind(
+    "^" = c(-1L, 0L),
+    ">" = c(0L, 1L),
+    "v" = c(1L, 0L),
+    "<" = c(0L, -1L)
+  )
+  dd <- dim(maze)
+  distance <- matrix(-1L, dd[1L], dd[2L])
+  start <- which(maze == "@", arr.ind = TRUE)
+  queue <- matrix(NA_integer_, prod(dd), 2L)
+  head <- 1L
+  tail <- 1L
+  queue[tail, ] <- start
+  distance[start] <- 0L
+  while (head <= tail) {
+    current <- queue[head, , drop = FALSE]
+    head <- head + 1L
+    if (maze[current] == "S") {
+      return(distance[current])
+    }
+    nbs <- sweep(dirs, 2L, c(current), `+`)
+    valid <- rowSums(nbs >= 1L & 
+                       sweep(nbs, 2L, dd, `<=`)) == 2L
+    nbs <- nbs[valid, , drop = FALSE]
+ 
+    nbs <- nbs[maze[nbs] != "#" & distance[nbs] == -1L, , drop = FALSE]
+    nn <- nrow(nbs)
+    if (nn > 0L) {
+      distance[nbs] <- distance[current] + 1L
+      queue[tail + seq_len(nn), ] <- nbs
+      tail <- tail + nn
+    }
+  }
+  NA_integer_
+}
+
+get_safety_path_length <- function(maze_cluster) {
+  map_int(maze_cluster, 
+          ~ map_int(.x, get_shortest_path) |> sum()) |> 
+    prod()
+}
+maze_cluster <- map(puzzle_data, split_maze)
+get_safety_path_length(maze_cluster)
+```
+
+## Part 2
+
+### Description
+
+```{r show-puzzle-b, echo = FALSE, results = "asis", eval = length(puzzle) > 1}
+cat(puzzle[[2]])
+```
+
+### Solution
+
+
+In the second part, robots can no longer be controlled individually. Instead, every 
+movement instruction is broadcast to all robots within a region. Each robot follows the 
+instruction if possible or remains stationary if blocked.
+
+The objective is to find the 
+**minimum number of shared instructions required to place all robots in their shelters simultaneously**.
+
+Unlike the first part, independently calculated shortest paths are no longer sufficient 
+because the robots must follow the same instruction sequence.
+
+To solve this problem, **A* search with Pair Pattern Databases** is used.
+
+**1. Precomputing Robot Movements**
+
+Each individual maze is converted into a transition table containing the resulting
+position for every possible combination of position and movement direction.
+
+This eliminates the need to repeatedly calculate coordinates or check walls during the 
+search.
+
+**2. Building Pair Pattern Databases**
+
+For every pair of robots, a Pattern Database (PDB) is constructed using reverse BFS.
+
+Each database stores the minimum number of shared instructions required to move both 
+robots from any combination of positions to their respective shelters.
+
+By starting at the joint goal state and exploring transitions backward, the distances for 
+all reachable position combinations can be calculated in a single BFS.
+
+**3. A* Search**
+
+A search state represents the current positions of all robots in a region.
+
+For each state, A* evaluates:
+
+$$
+f(s) = g(s) + h(s)
+$$
+
+where:
+
+- $g(s)$ is the number of instructions already executed.
+- $h(s)$ estimates the minimum number of additional instructions required.
+- $f(s)$ estimates the total solution length through that state.
+
+The heuristic is calculated as the maximum distance across all robot pairs:
+
+$$
+h(s) = \max_{i<j} PDB_{ij}(p_i,p_j)
+$$
+
+This heuristic is admissible because any instruction sequence that solves the entire 
+region must also solve every individual robot pair. Therefore, the heuristic never 
+overestimates the actual remaining cost.
+
+A priority queue ensures that A* always explores the state with the lowest estimated total 
+cost first.
+
+**4. State Management and Termination**
+
+Each combination of robot positions is encoded as a string and used as a key in a hash 
+table.
+
+The hash table stores the shortest known distance from the initial state to each 
+discovered state, preventing unnecessary exploration of inferior paths.
+
+The search terminates when all robots simultaneously occupy their respective shelters.
+
+Because the heuristic is admissible, A* guarantees that the first goal state removed from 
+the priority queue represents an optimal solution.
+
+Finally, the minimum instruction counts for all regions are multiplied to obtain the 
+overall result.
+
+**Why A* Instead of BFS?**
+
+The main challenge is the size of the combined state space. With multiple robots, the 
+theoretical number of states grows multiplicatively with the number of positions available 
+to each robot.
+
+While BFS would explore states in increasing order of instruction count, A* uses the 
+precomputed pairwise distances to prioritize states that appear closer to a solution.
+
+This allows the algorithm to avoid exploring many less promising states while still
+guaranteeing an optimal result.
+
+```{r get-solution-2, cache = TRUE}
+to_index <- function(coord, n) {
+  coord[, 1L] + (coord[, 2L] - 1L) * n
+}
+
+prepare_robot <- function(maze) {
+  dirs <- rbind(
+    "^" = c(-1L, 0L),
+    ">" = c(0L, 1L),
+    "v" = c(1L, 0L),
+    "<" = c(0L, -1L)
+  )
+
+  dd <- dim(maze)
+  cells <- which(maze != "#")
+  coords <- arrayInd(cells, dd)
+  n <- length(cells)
+
+  # Native Matrixindices -> compact IDs
+  lookup <- integer(length(maze))
+  lookup[cells] <- seq_len(n)
+  
+  moves <- map(1:4, function(d) {
+    nbs <- sweep(coords, 2L, dirs[d, ], `+`)
+    valid <- rowSums(nbs >= 1L &
+                       sweep(nbs, 2L, dd, `<=`)) == 2L
+    
+    free <- valid
+    free[valid] <- maze[nbs[valid, , drop = FALSE]] != "#"
+    pos <- seq_len(n)
+    pos[free] <- lookup[to_index(nbs[free, , drop = FALSE], dd[1L])]
+    pos
+  }) |>
+    do.call(cbind, args = _) |> 
+    set_colnames(rownames(dirs))
+
+  list(
+    moves = moves,
+    start = lookup[which(maze == "@")],
+    goal = lookup[which(maze == "S")],
+    n = n
+  )
+}
+
+build_pair_pdb<- function(rbt1, rbt2) {
+  ## Builds a pair pattern database (matrix m).
+  ## m[i, j] gives the minimum number of shared movement instructions
+  ## needed for both robots to reach their goals from positions i and j.
+  ## The distances are computed using a reverse BFS starting at the goals.
+  dirs <- c("^", ">", "v", "<")
+  n1 <- rbt1$n
+  n2 <- rbt2$n
+  predecessors <- function(robot) {
+    map(dirs, function(d) {
+      split(
+        seq_len(robot$n),
+        factor(robot$moves[, d], levels = seq_len(robot$n))
+      )
+    }) |> 
+      set_names(dirs)
+  }
+  pred1 <- predecessors(rbt1)
+  pred2 <- predecessors(rbt2)
+  encode <- function(x, y) {
+    x + (y - 1L) * n1
+  }
+  
+  dist <- rep.int(-1L, n1 * n2)
+  
+  queue <- integer(n1 * n2)
+  head <- 1L
+  tail <- 1L
+  
+  goal <- encode(rbt1$goal, rbt2$goal)
+  
+  queue[1L] <- goal
+  dist[goal] <- 0L
+  while (head <= tail) {
+    id <- queue[head]
+    head <- head + 1L
+    
+    x <- (id - 1L) %% n1 + 1L
+    y <- (id - 1L) %/% n1 + 1L
+    
+    for (d in dirs) {
+      px <- pred1[[d]][[x]]
+      py <- pred2[[d]][[y]]
+      
+      if (length(px) == 0L || length(py) == 0L) {
+        next
+      }
+      
+      ids <- outer(
+        px, py, encode
+      ) |> 
+        as.vector()
+      
+      ids <- ids[dist[ids] == -1L]
+      
+      if (length(ids) == 0L) {
+        next
+      }
+      
+      dist[ids] <- dist[id] + 1L
+      
+      nn <- length(ids)
+      queue[tail + seq_len(nn)] <- ids
+      tail <- tail + nn
+    }
+  }
+  matrix(dist, n1, n2)
+}
+
+broadcast_astar <- function(mazes) {
+  dirs <- c("^", ">", "v", "<")
+  robots <- map(mazes, prepare_robot)
+  k <- length(robots)
+
+  start <- map_int(robots, ~ .x$start)
+  goal <- map_int(robots, ~ .x$goal)
+
+  # pre calculate pattern database for each combination of robots
+  pairs <- combn(seq_len(k), 2L)
+
+  pdb <- map(seq_len(ncol(pairs)), function(j) {
+    i1 <- pairs[1L, j]
+    i2 <- pairs[2L, j]
+    build_pair_pdb(robots[[i1]], robots[[i2]])
+  })
+
+  # heuristic
+  heuristic <- function(state) {
+    values <- vapply(seq_along(pdb), function(j) {
+      i1 <- pairs[1L, j]
+      i2 <- pairs[2L, j]
+
+      d <- pdb[[j]][state[i1], state[i2]]
+
+      if (d < 0L) {
+        Inf
+      } else {
+        d
+      }
+    }, numeric(1L))
+    max(values)
+  }
+
+  # encode/decode state
+  encode <- function(state) {
+    paste(state, collapse = ",")
+  }
+
+  decode <- function(key) {
+    as.integer(str_split(key, fixed(","))[[1L]])
+  }
+
+  # A*
+  queue <- priority_queue()
+  g_score <- new.env(hash = TRUE, parent = emptyenv())
+
+  start_key <- encode(start)
+  start_h <- heuristic(start)
+
+  g_score[[start_key]] <- 0L
+
+  queue$push(
+    list(key = start_key, priority = start_h),
+    priority = -start_h
+  )
+
+  expanded <- 0L
+
+  while (queue$size() > 0L) {
+    item <- queue$pop()
+
+    key <- item$key
+    state <- decode(key)
+    g <- g_score[[key]]
+
+    # skip stale queue elements
+    if (item$priority > g + heuristic(state)) {
+      next
+    }
+
+    expanded <- expanded + 1L
+    if (all(state == goal)) {
+      return(g)
+    }
+    
+    for (d in dirs) {
+
+      next_state <- vapply(seq_len(k), function(i) {
+        robots[[i]]$moves[state[i], d]
+      }, integer(1L))
+
+      next_key <- encode(next_state)
+      new_g <- g + 1L
+
+      old_g <- g_score[[next_key]]
+
+      if (is.null(old_g) || new_g < old_g) {
+      h <- heuristic(next_state)
+        if (!is.finite(h)) {
+          next
+        }
+
+        g_score[[next_key]] <- new_g
+
+        queue$push(
+          list(key = next_key, priority = new_g + h),
+          priority = -(new_g + h)
+        )
+      }
+    }
+  }
+  NA_integer_
+}
+
+get_broadcast_safety_path_length <- function(maze_cluster) {
+  map_int(maze_cluster, broadcast_astar) |> 
+    prod()
+}
+
+get_broadcast_safety_path_length(maze_cluster)
+```
