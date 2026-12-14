@@ -1,0 +1,365 @@
+---
+params:
+   task_nr: 11
+   year: 2026
+title: '`r paste("<span>Task", params$task_nr, "<span class = \"back\"><a href = \"index.html\">", fontawesome::fa("home"), "</a></span></span>")`'
+author: 
+  name: "Thorn Thaler"
+  email: "thorn.thaler@thothal.at"
+date: "`r Sys.Date()`"
+knit: (function(inputFile, encoding) {
+   year <- basename(dirname(dirname(inputFile)))
+   
+   o_file <- sprintf("%s_%s", year, 
+                     tools::file_path_sans_ext(basename(inputFile)))
+                     
+   rmarkdown::render(inputFile, encoding = encoding, 
+                     output_file = o_file, output_dir = here::here("docs"))
+   })
+output: 
+  rmdformats::downcute:
+    highlight: tango
+    use_bookdown: TRUE
+    mathjax: TRUE
+    lightbox: TRUE
+    gallery: TRUE
+editor_options: 
+  chunk_output_type: console
+---
+
+```{css custom-css, echo = FALSE}
+.page-content  .figure {
+  width: 100%;
+}
+
+.back {
+  font-size: 2rem;
+}
+
+.day-desc {
+  border: 2px dotted;
+  border-radius: 6px;
+  border-color: var(--blockquote-border-color);
+  padding: 0 20px;
+}
+```
+
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, fig.align = "center",
+                      dev.args = list(bg = "transparent"))
+## Define a function to write text in typewriter font
+tt <- function(x) {
+  if (knitr::is_latex_output()) {
+    sprintf("\\texttt{%s}", as.character(x))
+  } else if (knitr::is_html_output()) {
+    sprintf("<tt>%s</tt>", as.character(x))
+  } else {
+    x
+  }
+}
+
+```
+
+# Setup
+
+## Libraries
+
+```{r libs, warning = FALSE}
+library(httr)
+library(xml2)
+library(magrittr)
+library(dplyr)
+library(purrr)
+library(stringr)
+library(igraph)
+```
+
+## Retrieve Data from `r tt("AoC")`
+
+
+```{r get-data, cache = FALSE, messages = FALSE}
+session_cookie <- set_cookies(session = keyring::key_get("AoC-GitHub-Cookie"))
+base_url <- paste0("https://adventofcode.com/", params$year, "/day/", params$task_nr)
+puzzle <- GET(base_url,
+              session_cookie) |> 
+  content(encoding = "UTF-8") |> 
+  xml_find_all("///article") |> 
+  lapply(as.character)
+
+parse_puzzle_data <- function(text_block = readClipboard()) {
+  if (length(text_block) == 1L) {
+    text_block <- text_block |>
+      str_split("\n") |>
+      extract2(1L)
+  }
+
+  res <- text_block |>
+    keep(nzchar) |>
+    str_split(" ")
+
+  map(res, function(line) {
+    op_cond <- line[8L]
+    op_const <- suppressWarnings(as.numeric(line[9L]))
+    op <- line[[4L]]
+    operand <- coalesce(
+      suppressWarnings(as.numeric(line[[3L]])),
+      suppressWarnings(as.numeric(line[[5L]]))
+    )
+    ops <- list(as.name("x"), operand)
+    if (line[[5L]] == "acc") {
+      ops <- rev(ops)
+    }
+    has_cond <- !is.na(op_cond)
+
+    list(
+      fwd = function(x) {
+        cond <- TRUE
+        if (has_cond) {
+          if (op_cond == "<") {
+            cond <- x < op_const
+          } else {
+            cond <- x > op_const
+          }
+        }
+        if (cond) {
+          do.call(op, ops)
+        } else {
+          x
+        }
+      },
+      bwd = list(
+        sign = if (op == "-" && line[[5L]] == "acc") {
+          -1
+        } else {
+          1
+        },
+        const = if (op == "-") {
+          if (line[[5L]] == "acc") {
+            operand
+          } else {
+            -operand
+          }
+        } else {
+          operand
+        },
+        cond = if (has_cond) {
+          list(op = op_cond, threshold = op_const)
+        } else {
+          NULL
+        }
+      )
+    )
+  })
+}
+
+
+puzzle_data <- local({
+  GET(paste0(base_url, "/input"),
+      session_cookie) |> 
+    content(encoding = "UTF-8") |> 
+    parse_puzzle_data()
+})
+```
+
+```{r example-data, eval = interactive(), echo = FALSE}
+```
+
+# Puzzle Day `r params$task_nr`
+
+## Part 1
+
+### Description
+
+```{r show-puzzle-a, echo = FALSE, results = "asis"}
+cat(puzzle[[1]])
+```
+
+### Solution
+
+
+The first part is a straightforward simulation of the register operations. Each 
+instruction is represented by a function fwd that applies the corresponding arithmetic 
+operation, provided its condition is satisfied. Otherwise, the register value remains 
+unchanged.
+
+Using `reduce()`, we apply these functions sequentially, passing the result of each 
+operation to the next. Starting with the initial value of `2026`, the final accumulator 
+value is the answer.
+
+```{r get-solution-1}
+eval_register <- function(x, regs) {
+  reduce(regs, \(x, op) op$fwd(x), .init = x)
+}
+
+eval_register(2026, puzzle_data)
+```
+
+## Part 2
+
+### Description
+
+```{r show-puzzle-b, echo = FALSE, results = "asis", eval = length(puzzle) > 1}
+cat(puzzle[[2]])
+```
+
+### Solution
+
+The second part reverses the problem: instead of evaluating a given starting value, we 
+need to determine how many distinct initial values eventually produce `2026`.
+
+A brute-force search would be impractical because the possible input values span an 
+enormous range. Instead, we process the instructions **backwards**, starting from the 
+desired final value.
+
+Each instruction can have up to two possible inverse branches:
+
+- **Operation executed:** Reverse the arithmetic transformation and retain only values 
+satisfying the original condition.
+- **Operation skipped:** Keep the value unchanged, but retain only values for which the 
+original condition was false.
+
+Rather than tracking individual values, we represent possible inputs as 
+**intervals of consecutive integers**. This works because all transformations are either 
+additions, subtractions, or reflections of the form $c-x$, and the conditions are simple 
+threshold comparisons.
+
+The algorithm consists of four steps:
+
+1. **Reverse the transformation:** Calculate the possible predecessor intervals for each 
+instruction.
+2. **Apply the conditions:** Restrict each interval according to whether the operation was 
+executed or skipped.
+3. **Merge intervals:** Combine overlapping or adjacent intervals to keep the 
+representation compact.
+4. **Repeat backwards:** Process all instructions in reverse order, starting with the 
+interval `[2026, 2026]`.
+
+After reversing all instructions, the remaining intervals represent exactly those integer 
+starting values that produce the desired result.
+
+The total number of valid inputs is calculated by summing the sizes of these disjoint 
+intervals:
+
+$$
+N = \sum_{i=1}^{k}(hi_i-lo_i+1)
+$$
+
+This approach avoids enumerating individual input values and provides an exact count 
+without imposing an arbitrary search range, assuming integer arithmetic remains exact 
+throughout the calculations.
+
+```{r get-solution-2, cache = TRUE}
+# Merge overlapping or adjacent integer intervals
+merge_intervals <- function(intervals) {
+  if (nrow(intervals) == 0L) {
+    return(intervals)
+  }
+  intervals <- intervals |>
+    arrange(lo, hi)
+  lo <- numeric()
+  hi <- numeric()
+  for (i in seq_len(nrow(intervals))) {
+    a <- intervals$lo[i]
+    b <- intervals$hi[i]
+    n <- length(lo)
+    if (n > 0L && a <= hi[n] + 1) {
+      hi[n] <- max(hi[n], b)
+    } else {
+      lo <- c(lo, a)
+      hi <- c(hi, b)
+    }
+  }
+  tibble(lo, hi)
+}
+
+# Intersect intervals with a condition
+filter_intervals <- function(intervals, cond, negate = FALSE) {
+  if (is.null(cond)) {
+    if (negate) {
+      return(intervals[0L, ])
+    } else {
+      return(intervals)
+    }
+  }
+  op <- cond$op
+  t <- cond$threshold
+  if (negate) {
+    op <- if (op == "<") {
+      ">="
+    } else {
+      "<="
+    }
+  }
+  result <- switch(
+    op,
+    "<"  = mutate(intervals, hi = pmin(hi, t - 1)),
+    ">"  = mutate(intervals, lo = pmax(lo, t + 1)),
+    ">=" = mutate(intervals, lo = pmax(lo, t)),
+    "<=" = mutate(intervals, hi = pmin(hi, t))
+  )
+  result |>
+    filter(lo <= hi)
+}
+
+# Reverse one register
+reverse_register <- function(intervals, reg) {
+  if (nrow(intervals) == 0L) {
+    return(intervals)
+  }
+  bwd <- reg$bwd
+  # Case 1: operation was executed
+  if (bwd$sign == 1) {
+    transformed <- intervals |>
+      mutate(
+        lo = lo - bwd$const,
+        hi = hi - bwd$const,
+        .keep = "none"
+      )
+  } else {
+    transformed <- intervals |>
+      rename(old_lo = lo, old_hi = hi) |>
+      mutate(
+        lo = bwd$const - old_hi,
+        hi = bwd$const - old_lo,
+        .keep = "none"
+      )
+  }
+  transformed <- filter_intervals(
+    transformed,
+    bwd$cond
+  )
+  # Case 2: operation was skipped
+  skipped <- filter_intervals(
+    intervals,
+    bwd$cond,
+    negate = TRUE
+  )
+  bind_rows(transformed, skipped) |>
+    merge_intervals()
+}
+
+# Find all integer inputs producing a given target
+find_input_intervals <- function(target, regs) {
+  intervals <- tibble(
+    lo = as.numeric(target),
+    hi = as.numeric(target)
+  )
+  for (reg in rev(regs)) {
+    intervals <- reverse_register(intervals, reg)
+    if (nrow(intervals) == 0L) {
+      break
+    }
+  }
+  intervals
+}
+
+# Count all integer inputs producing the target
+count_register_inputs <- function(target, regs) {
+  intervals <- find_input_intervals(target, regs)
+  sum(intervals$hi - intervals$lo + 1)
+}
+
+count_register_inputs(2026, puzzle_data) |> 
+  as.character()
+```
