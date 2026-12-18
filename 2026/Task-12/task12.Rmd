@@ -1,0 +1,386 @@
+---
+params:
+   task_nr: 12
+   year: 2026
+title: '`r paste("<span>Task", params$task_nr, "<span class = \"back\"><a href = \"index.html\">", fontawesome::fa("home"), "</a></span></span>")`'
+author: 
+  name: "Thorn Thaler"
+  email: "thorn.thaler@thothal.at"
+date: "`r Sys.Date()`"
+knit: (function(inputFile, encoding) {
+   year <- basename(dirname(dirname(inputFile)))
+   
+   o_file <- sprintf("%s_%s", year, 
+                     tools::file_path_sans_ext(basename(inputFile)))
+                     
+   rmarkdown::render(inputFile, encoding = encoding, 
+                     output_file = o_file, output_dir = here::here("docs"))
+   })
+output: 
+  rmdformats::downcute:
+    highlight: tango
+    use_bookdown: TRUE
+    mathjax: TRUE
+    lightbox: TRUE
+    gallery: TRUE
+editor_options: 
+  chunk_output_type: console
+---
+
+```{css custom-css, echo = FALSE}
+.page-content  .figure {
+  width: 100%;
+}
+
+.back {
+  font-size: 2rem;
+}
+
+.day-desc {
+  border: 2px dotted;
+  border-radius: 6px;
+  border-color: var(--blockquote-border-color);
+  padding: 0 20px;
+}
+```
+
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, fig.align = "center",
+                      dev.args = list(bg = "transparent"))
+## Define a function to write text in typewriter font
+tt <- function(x) {
+  if (knitr::is_latex_output()) {
+    sprintf("\\texttt{%s}", as.character(x))
+  } else if (knitr::is_html_output()) {
+    sprintf("<tt>%s</tt>", as.character(x))
+  } else {
+    x
+  }
+}
+
+```
+
+# Setup
+
+## Libraries
+
+```{r libs, warning = FALSE}
+library(httr)
+library(xml2)
+library(magrittr)
+library(dplyr)
+library(purrr)
+library(stringr)
+library(igraph)
+```
+
+## Retrieve Data from `r tt("AoC")`
+
+
+```{r get-data, cache = FALSE, messages = FALSE}
+session_cookie <- set_cookies(session = keyring::key_get("AoC-GitHub-Cookie"))
+base_url <- paste0("https://adventofcode.com/", params$year, "/day/", params$task_nr)
+puzzle <- GET(base_url,
+              session_cookie) |> 
+  content(encoding = "UTF-8") |> 
+  xml_find_all("///article") |> 
+  lapply(as.character)
+
+parse_puzzle_data <- function(text_block = readClipboard()) {
+  if (length(text_block) == 1L) {
+    text_block <- text_block |> 
+      str_split("\n") |> 
+      extract2(1L)
+  }
+  idx <- text_block |> 
+    str_which("Room")
+  nm <- str_remove_all(text_block[idx], "Room \"|\":")
+  text_block <- text_block[-idx]
+  idx <- which(!nzchar(text_block))
+  rooms <- map2(head(idx, -1L), tail(idx, -1L), ~ text_block[(.x + 1L):(.y - 1L)] |> 
+         str_split("") |> 
+         do.call(rbind, args = _)) |> 
+    discard(~ ncol(.x) == 0L)
+  map(seq_along(nm), ~ list(recursive = rooms[[(.x - 1L) * 2L + 1L]],
+                          mundane = rooms[[2L * .x]])) |> 
+    set_names(nm)
+}
+
+puzzle_data <- local({
+  GET(paste0(base_url, "/input"),
+      session_cookie) |> 
+    content(encoding = "UTF-8") |> 
+    parse_puzzle_data()
+})
+```
+
+```{r example-data, eval = interactive(), echo = FALSE}
+```
+
+# Puzzle Day `r params$task_nr`
+
+## Part 1
+
+### Description
+
+```{r show-puzzle-a, echo = FALSE, results = "asis"}
+cat(puzzle[[1]])
+```
+
+### Solution
+
+The key to solving this problem efficiently is to avoid constructing the fully expanded
+map. Instead, we use **hierarchical graph compression combined with dynamic programming**.
+
+Every room has exactly four entrances, one on each side: north, east, south, and west. 
+Rather than storing the entire layout of a room, we represent it by a $4 \times 4$ 
+distance matrix:
+
+$$
+D_{ij} = \text{shortest distance between entrances } i \text{ and } j
+$$
+
+Since distances are symmetric and the diagonal is zero, only six distinct values are 
+needed. Unreachable pairs are represented by infinity. This representation preserves all
+information required to connect a room to its surroundings.
+
+We start with the **mundane rooms**, represented by grids of walls (`#`) and empty 
+spaces (`.`). Each empty cell becomes a vertex in an unweighted graph, with edges 
+connecting orthogonally adjacent empty cells. We then calculate the shortest distances 
+between the four entrances using a shortest-path algorithm. The result is a distance
+matrix for each room type.
+
+Next, we construct the **recursive rooms** from their smaller subrooms. Each subroom is
+represented by four vertices corresponding to its entrances. These vertices are connected
+using the previously calculated distances, while entrances of adjacent subrooms are 
+connected by edges of weight 1, representing the step between neighboring rooms.
+
+For the actual puzzle input, each recursive room consists of $19 \times 19 = 361$ 
+subrooms, resulting in a weighted graph with $361 \times 4 = 1444$ vertices. We apply 
+Dijkstra's algorithm to calculate the shortest distances between the four outer 
+entrances of this graph. The entire recursive room can then be represented by another 
+$4 \times 4$ distance matrix.
+
+This compression process is repeated using **bottom-up dynamic programming**. Since the 
+same room types occur repeatedly throughout the recursive structure, their distance
+matrices only need to be calculated once per expansion level. Starting with the 
+mundane rooms, we successively calculate the distances for increasingly large recursive 
+rooms. Because the initial room `T` is already recursive, eight additional expansions 
+require nine recursive compression steps in total.
+
+After the final compression, the distance matrix for room `T` represents the entire
+workshop. The answer is simply the shortest distance between its western and eastern
+entrances:
+
+$$
+\text{Answer} = D_T[W,E]
+$$
+
+The main advantage is that the computational effort depends on the number of room types, 
+the size of their recursive layouts, and the number of expansion levels, rather than on 
+the enormous number of cells in the fully expanded map. We never need to construct the 
+actual shortest path through a room, only determine the shortest distances between the 
+entrances connecting it to its surroundings.
+
+```{r get-solution-1}
+compress_mundane <- function(grid) {
+  # Calculate shortest paths between the four entrances of a mundane room.
+  n <- nrow(grid)
+  middle <- (n + 1L) %/% 2L ## all entrances are supposed in the middle
+
+  # Each cell receives a unique vertex ID.
+  ids <- matrix(seq_len(n * n), nrow = n, byrow = TRUE)
+
+  # Connect horizontally and vertically adjacent floor cells.
+  horizontal <- which(
+    grid[, -n, drop = FALSE] == "." &
+      grid[, -1, drop = FALSE] == ".",
+    arr.ind = TRUE
+  )
+
+  vertical <- which(
+    grid[-n, , drop = FALSE] == "." &
+      grid[-1, , drop = FALSE] == ".",
+    arr.ind = TRUE
+  )
+
+  edges <- rbind(
+    cbind(
+      ids[horizontal],
+      ids[cbind(horizontal[, 1], horizontal[, 2] + 1L)]
+    ),
+    cbind(
+      ids[vertical],
+      ids[cbind(vertical[, 1] + 1L, vertical[, 2])]
+    )
+  )
+
+  G <- make_empty_graph(n = n * n, directed = FALSE)
+  G <- add_edges(G, as.vector(t(edges)))
+
+  # Identify the four entrances in clockwise order.
+  entrances <- c(
+    N = ids[1, middle],
+    E = ids[middle, n],
+    S = ids[n, middle],
+    W = ids[middle, 1]
+  )
+  stopifnot(all(grid[cbind(c(1L, middle, n, middle), c(middle, n, middle, 1))] == "."))
+  
+
+  # Unreachable entrances retain infinite distances.
+  dist <- distances(
+    G,
+    v = entrances,
+    to = entrances
+  )
+  dimnames(dist) <- list(names(entrances), names(entrances))
+
+  dist
+}
+
+# Combine the compressed subrooms into one recursive room.
+compress_recursive <- function(grid, dist) {
+
+  n <- nrow(grid)
+  middle <- (n + 1L) %/% 2L
+
+  # Every subroom has four vertices: N, E, S, W.
+  # The vertex IDs are arranged row by row.
+  ids <- array(
+    seq_len(n * n * 4L),
+    dim = c(4L, n, n)
+  )
+
+  edges <- matrix(integer(), ncol = 2L)
+  weights <- numeric()
+
+  # Add the six possible internal connections of each subroom.
+  pairs <- combn(4L, 2L)
+
+  for (row in seq_len(n)) {
+    for (col in seq_len(n)) {
+
+      type <- grid[row, col]
+      d <- dist[[type]]
+
+      from <- ids[pairs[1L, ], row, col]
+      to <- ids[pairs[2L, ], row, col]
+      weight <- d[cbind(pairs[1L, ], pairs[2L, ])]
+
+      valid <- is.finite(weight)
+
+      edges <- rbind(
+        edges,
+        cbind(from[valid], to[valid])
+      )
+
+      weights <- c(weights, weight[valid])
+    }
+  }
+
+  # Connect the east and west entrances of adjacent subrooms.
+  for (row in seq_len(n)) {
+    for (col in seq_len(n - 1L)) {
+
+      edges <- rbind(
+        edges,
+        c(ids[2L, row, col], ids[4, row, col + 1L])
+      )
+
+      weights <- c(weights, 1L)
+    }
+  }
+
+  # Connect the south and north entrances of adjacent subrooms.
+  for (row in seq_len(n - 1L)) {
+    for (col in seq_len(n)) {
+
+      edges <- rbind(
+        edges,
+        c(ids[3L, row, col], ids[1, row + 1L, col])
+      )
+
+      weights <- c(weights, 1L)
+    }
+  }
+
+  # Construct the weighted graph.
+  G <- make_empty_graph(n = n * n * 4L, directed = FALSE)
+
+  G <- add_edges(
+    G,
+    as.vector(t(edges)),
+    attr = list(weight = weights)
+  )
+
+  # Identify the four entrances of the complete recursive room.
+  entrances <- c(
+    N = ids[1L, 1L, middle],
+    E = ids[2L, middle, n],
+    S = ids[3L, n, middle],
+    W = ids[4L, middle, 1L]
+  )
+
+  # Compress the complete graph into its four boundary vertices.
+  result <- distances(
+    G,
+    v = entrances,
+    to = entrances,
+    weights = E(G)$weight,
+    algorithm = "dijkstra"
+  )
+
+  dimnames(result) <- list(names(entrances), names(entrances))
+
+  result
+}
+
+# Solve the puzzle using bottom-up dynamic programming.
+solve <- function(rooms, expansions = 8L) {
+
+  types <- names(rooms)
+  dist <- list()
+
+  # Level 0: Compress the mundane representation of each room.
+  for (type in types) {
+    dist[[type]] <- compress_mundane(rooms[[type]]$mundane)
+  }
+
+  # The initial room T is already recursive.
+  # Therefore, eight expansions require nine recursive compositions.
+  for (level in 0:expansions) {
+
+    next_dist <- list()
+
+    for (type in types) {
+      next_dist[[type]] <- compress_recursive(
+        rooms[[type]]$recursive,
+        dist
+      )
+    }
+
+    dist <- next_dist
+  }
+
+  # Return the shortest path from west to east through room T.
+  dist[["T"]]["W", "E"]
+}
+
+solve(puzzle_data) |> 
+  as.character()
+
+```
+
+## Part 2
+
+### Description
+
+```{r show-puzzle-b, echo = FALSE, results = "asis", eval = length(puzzle) > 1}
+cat(puzzle[[2]])
+```
+
+### Solution
+
+Hohoho, this year we solved all puzzles before Christmas Eve. CU in Dec 2027!
